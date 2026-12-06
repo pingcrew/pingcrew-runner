@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { assertTransition, canTransition, controlPlaneToRunnerSchema, evaluateApprovalPolicy, runnerToControlPlaneSchema, type TaskStatus } from '../src/index.js';
+import { assertTransition, canTransition, classifyToolUse, controlPlaneToRunnerSchema, evaluateApprovalPolicy, runnerToControlPlaneSchema, type TaskStatus } from '../src/index.js';
 
 describe('task state machine', () => {
   const valid: Record<TaskStatus, TaskStatus[]> = {
@@ -69,9 +72,63 @@ describe('runner protocol', () => {
     expect(runnerToControlPlaneSchema.safeParse(message).success).toBe(false);
   });
 
+  it('retains previews and summaries within protocol limits', () => {
+    const approval = { type: 'approval.request', taskId: 't', requestId: 'a', reason: 'Review diff' };
+    const completed = { type: 'task.completed', taskId: 't' };
+    const withDiff = { ...approval, details: { diffPreview: '+'.repeat(4000) } };
+    const withSummary = { ...completed, summary: 's'.repeat(2000) };
+    expect(runnerToControlPlaneSchema.parse(withDiff)).toEqual(withDiff);
+    expect(runnerToControlPlaneSchema.parse(withSummary)).toEqual(withSummary);
+    expect(runnerToControlPlaneSchema.safeParse({ ...approval, details: { diffPreview: '+'.repeat(4001) } }).success).toBe(false);
+    expect(runnerToControlPlaneSchema.safeParse({ ...completed, summary: 's'.repeat(2001) }).success).toBe(false);
+  });
+
   it('rejects malformed payloads', () => {
     expect(runnerToControlPlaneSchema.safeParse({ type: 'task.progress', taskId: 't', progress: { message: 'Working', percent: 101 } }).success).toBe(false);
     expect(runnerToControlPlaneSchema.safeParse({ type: 'approval.request', taskId: 't' }).success).toBe(false);
     expect(controlPlaneToRunnerSchema.safeParse({ type: 'approval.decision', taskId: 't', requestId: 'a', decision: 'yes' }).success).toBe(false);
+  });
+});
+
+describe('tool-use policy', () => {
+  it.each([
+    'npm test', 'npm run test', 'npm run build && npm run typecheck && npm run lint',
+    'npx vitest run', 'npx tsc --noEmit', 'vitest run', 'tsc -b', 'pytest', 'go test ./...',
+    'cargo test', 'git status --short', 'git diff HEAD', 'git log -5', 'ls -l', 'pwd', 'cat README.md',
+    'rg classifyToolUse packages', 'find src -type f',
+  ])('allows %s', command => {
+    expect(classifyToolUse({ toolName: 'Bash', command })).toEqual({ level: 'green' });
+  });
+
+  it.each([
+    'rm -rf temp', 'git push', 'curl example.com', 'wget example.com', 'sudo ls',
+    'npm run deploy', 'npm run migrate', 'drop table foo', 'kill 123', 'chmod 777 file',
+    'chown boss file', 'npm run custom', 'npm test; git status', 'git status > output',
+    'npm test >> output', 'git log | sh', 'git log | bash', 'git log | cat',
+    'git diff $(pwd)', 'ls `pwd`', 'npm test && unknown', 'npm test &', 'npm test\ngit status',
+    'find . -delete', 'find . -exec touch marker +', 'rg --pre=node needle', 'git diff --output=out',
+    'cat .env', 'git diff -- .env',
+  ])('requires approval for %s', command => {
+    expect(classifyToolUse({ toolName: 'Bash', command })).toMatchObject({ level: 'red', reason: expect.any(String) });
+  });
+
+  it('allows worktree files and blocks traversal, symlinks and sensitive paths', () => {
+    const worktreeRoot = mkdtempSync(join(tmpdir(), 'pingcrew-policy-'));
+    try {
+      const classify = (filePath: string, toolName = 'Edit') => classifyToolUse({ toolName, filePath, worktreeRoot }).level;
+      for (const toolName of ['Read', 'Edit', 'Write', 'Glob', 'Grep']) {
+        expect(classify('src/feature.ts', toolName)).toBe('green');
+      }
+      symlinkSync(tmpdir(), join(worktreeRoot, 'outside'));
+      symlinkSync(join(tmpdir(), 'missing-pingcrew-policy-target'), join(worktreeRoot, 'dangling'));
+      symlinkSync(join(worktreeRoot, '.env'), join(worktreeRoot, 'credentials'));
+      for (const path of ['../other.ts', join(worktreeRoot + '-sibling', 'file.ts'),
+        'outside/new.ts', 'dangling', 'credentials', 'apps/.env', '.env.local', 'db/migrations/001.sql',
+        'infra/config.ts', 'src/auth/login.ts', '.claude/settings.json', '.git/config', '.ssh/config', 'id_rsa', 'cert.pem', 'secret.key']) {
+        expect(classify(path), path).toBe('red');
+      }
+    } finally {
+      rmSync(worktreeRoot, { recursive: true, force: true });
+    }
   });
 });

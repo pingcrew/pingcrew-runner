@@ -13,7 +13,7 @@ export interface RuntimeHooks {
 }
 
 export type RuntimeResult =
-  | { status: 'COMPLETED'; prUrl?: string }
+  | { status: 'COMPLETED'; prUrl?: string; summary?: string }
   | { status: 'CANCELLED' };
 
 export interface AgentRuntime {

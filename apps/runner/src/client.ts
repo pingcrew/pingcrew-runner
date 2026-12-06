@@ -114,8 +114,10 @@ export class RunnerClient {
       } else if (message.type === 'approval.decision') {
         const approval = this.active.get(message.taskId)?.approval;
         if (approval?.requestId === message.requestId) approval.decide(message.decision);
-      } else {
+      } else if (this.active.has(message.taskId)) {
         void this.cancel(message.taskId);
+      } else {
+        this.send(this.recentResults.get(message.taskId) ?? { type: 'task.cancelled', taskId: message.taskId });
       }
     });
     socket.once('close', () => {
@@ -155,7 +157,7 @@ export class RunnerClient {
         });
         result = outcome.status === 'CANCELLED' || controller.signal.aborted
           ? { type: 'task.cancelled', taskId }
-          : { type: 'task.completed', taskId, prUrl: outcome.prUrl };
+          : { type: 'task.completed', taskId, prUrl: outcome.prUrl, summary: outcome.summary };
       } catch (error) {
         result = controller.signal.aborted ? { type: 'task.cancelled', taskId } : {
           type: 'task.failed', taskId, error: (error instanceof Error ? error.message : String(error)).slice(0, 4000) || 'Runtime failed',
@@ -172,10 +174,9 @@ export class RunnerClient {
     const task = this.active.get(taskId);
     if (!task) return;
     try {
-      const cancellation = this.options.runtime.cancelTask(taskId);
       task.controller.abort();
       task.approval?.decide('REJECTED');
-      await cancellation;
+      await this.options.runtime.cancelTask(taskId);
     } catch (error) {
       console.error('Runtime cancellation failed', error);
     }

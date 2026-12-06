@@ -13,12 +13,14 @@ const { values } = parseArgs({ options: {
   repo: { type: 'string' },
   url: { type: 'string' },
   token: { type: 'string' },
+  publish: { type: 'string' },
+  'always-approve': { type: 'boolean' },
   help: { type: 'boolean' },
 } });
 
 async function main() {
   if (values.help) {
-    console.log('Usage: pingcrew-runner [--runtime direct-claude|direct-codex|t3code-bridge|mock] [--name NAME] [--repo PATH] [--url WS_URL] [--token TOKEN]');
+    console.log('Usage: pingcrew-runner [--runtime direct-claude|direct-codex|t3code-bridge|mock] [--name NAME] [--repo PATH] [--url WS_URL] [--token TOKEN] [--publish git_push|create_pr] [--always-approve]');
     return;
   }
   const env = process.env;
@@ -35,9 +37,13 @@ async function main() {
       break;
     case 'direct-codex':
     case 'direct-claude': {
-      const publish = env.PINGCREW_PUBLISH || undefined;
-      if (publish !== undefined && publish !== 'git_push' && publish !== 'create_pr') throw new Error('Invalid PINGCREW_PUBLISH action');
-      runtime = new DirectCliRuntime({ repo, kind, publish });
+      const publish = (values.publish ?? env.PINGCREW_PUBLISH) || undefined;
+      if (publish !== undefined && publish !== 'git_push' && publish !== 'create_pr') throw new Error('Invalid publish action. Use git_push or create_pr.');
+      runtime = new DirectCliRuntime({
+        repo, kind, publish,
+        requireApprovalForChanges: values['always-approve'] ?? (env.PINGCREW_ALWAYS_APPROVE === 'true' ? true : undefined),
+        claudeTools: env.PINGCREW_CLAUDE_TOOLS?.trim() || undefined,
+      });
       break;
     }
     case 't3code-bridge': {

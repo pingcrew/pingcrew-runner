@@ -11,6 +11,7 @@ export interface ProgressUpdate {
 
 export interface TaskRecord {
   id: string;
+  parentTaskId?: string;
   prompt: string;
   project?: string;
   chatId?: string;
@@ -23,14 +24,17 @@ export interface TaskRecord {
   cardId?: string;
   progress?: ProgressUpdate;
   prUrl?: string;
+  summary?: string;
   error?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface ApprovalDetails {
+  toolUse?: boolean;
   filesChanged?: number;
   diffStat?: string;
+  diffPreview?: string;
   files?: string[];
   command?: string;
 }
