@@ -2,9 +2,35 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DirectCliRuntime } from '../src/runtimes/direct-cli.js';
+import { DirectCliRuntime, resolveCommand } from '../src/runtimes/direct-cli.js';
 import type { RuntimeHooks } from '../src/runtime.js';
 import { git } from '../src/worktree.js';
+
+it('resolves Windows executables and npm shims without changing POSIX commands', async () => {
+  const bin = await mkdtemp(join(tmpdir(), 'pingcrew win shim '));
+  vi.stubEnv('PATH', `"${bin}"`);
+  try {
+    await writeFile(join(bin, 'git.exe'), '');
+    await writeFile(join(bin, 'codex.cmd'), [
+      '@ECHO off',
+      '  SET "_prog=node"',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\codex\\bin\\codex.js" %*',
+      '',
+    ].join('\r\n'));
+    await writeFile(join(bin, 'claude.cmd'), '"%dp0%\\node_modules\\claude\\claude.exe"  %*\r\n');
+    expect(resolveCommand('git', 'win32')).toEqual({ executable: join(bin, 'git.exe'), prefixArgs: [] });
+    expect(resolveCommand('codex', 'win32')).toEqual({
+      executable: process.execPath, prefixArgs: [join(bin, 'node_modules', 'codex', 'bin', 'codex.js')],
+    });
+    expect(resolveCommand('claude', 'win32')).toEqual({
+      executable: join(bin, 'node_modules', 'claude', 'claude.exe'), prefixArgs: [],
+    });
+    expect(resolveCommand('codex', 'darwin')).toEqual({ executable: 'codex', prefixArgs: [] });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(bin, { recursive: true, force: true });
+  }
+});
 
 describe('DirectCliRuntime', () => {
   let directory: string;

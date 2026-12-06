@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { isAbsolute, relative } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { delimiter, dirname, extname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { evaluateApprovalPolicy } from '@pingcrew/core';
 import type { AgentRuntime, RuntimeHooks, RuntimeResult, RuntimeTask } from '../runtime.js';
@@ -16,13 +17,50 @@ export interface DirectCliOptions {
   claudeTools?: string;
 }
 
+export function resolveCommand(command: string, platform = process.platform): { executable: string; prefixArgs: string[] } {
+  if (platform === 'win32') {
+    const extensions = extname(command) ? [''] : ['.exe', '.cmd', '.bat'];
+    const searchPaths = isAbsolute(command) ? [''] : (process.env.PATH ?? '').split(delimiter)
+      .map(directory => directory.replace(/^"(.*)"$/, '$1'))
+      .filter(isAbsolute);
+    for (const directory of searchPaths) {
+      for (const extension of extensions) {
+        const candidate = join(directory, command + extension);
+        if (!statSync(candidate, { throwIfNoEntry: false })?.isFile()) continue;
+        if (/\.exe$/i.test(candidate)) return { executable: candidate, prefixArgs: [] };
+        if (!/\.(?:cmd|bat)$/i.test(candidate)) continue;
+
+        // Invoke npm shim targets directly so task prompts stay literal arguments, including newlines.
+        const shim = readFileSync(candidate, 'utf8');
+        const shimDirectory = dirname(candidate);
+        const shimTarget = (target: string) => join(shimDirectory, ...target.split('\\'));
+        const native = /^"%dp0%\\([^"\r\n]+\.exe)"[ \t]+%\*[ \t]*$/im.exec(shim);
+        if (native) return { executable: shimTarget(native[1]), prefixArgs: [] };
+        const script = /"%_prog%"[ \t]+"%dp0%\\([^"\r\n]+)"[ \t]+%\*[ \t]*$/im.exec(shim);
+        if (script && /SET "_prog=node"/i.test(shim)) {
+          const localNode = join(shimDirectory, 'node.exe');
+          return {
+            executable: statSync(localNode, { throwIfNoEntry: false })?.isFile() ? localNode : process.execPath,
+            prefixArgs: [shimTarget(script[1])],
+          };
+        }
+        throw new Error(`Unsupported Windows CLI shim: ${candidate}. Use a native executable or an npm-generated shim.`);
+      }
+    }
+  }
+  return { executable: command, prefixArgs: [] };
+}
+
 function run(command: string, args: string[], cwd: string, signal?: AbortSignal, options: {
   onLine?: (line: string) => void;
   prefixLimit?: number;
 } = {}): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const { executable, prefixArgs } = resolveCommand(command);
+    const child = spawn(executable, [...prefixArgs, ...args], {
+      cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+    });
     let output = '';
     let errors = '';
     let escalation: NodeJS.Timeout | undefined;
