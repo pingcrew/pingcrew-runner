@@ -4,6 +4,7 @@ import { delimiter, dirname, extname, isAbsolute, join, relative } from 'node:pa
 import { createInterface } from 'node:readline';
 import { evaluateApprovalPolicy } from '@pingcrew/core';
 import type { AgentRuntime, RuntimeHooks, RuntimeResult, RuntimeTask } from '../runtime.js';
+import { standalone } from '../standalone.js';
 import { startHookGate } from '../hook-gate.js';
 import { git, WorktreeManager } from '../worktree.js';
 
@@ -40,7 +41,7 @@ export function resolveCommand(command: string, platform = process.platform): { 
         if (script && /SET "_prog=node"/i.test(shim)) {
           const localNode = join(shimDirectory, 'node.exe');
           return {
-            executable: statSync(localNode, { throwIfNoEntry: false })?.isFile() ? localNode : process.execPath,
+            executable: statSync(localNode, { throwIfNoEntry: false })?.isFile() ? localNode : standalone ? 'node.exe' : process.execPath,
             prefixArgs: [shimTarget(script[1])],
           };
         }

@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { standalone } from './standalone.js';
 import { classifyToolUse } from '@pingcrew/core';
 import type { RuntimeHooks } from './runtime.js';
 
@@ -55,7 +57,6 @@ export async function handleToolUse(payload: unknown, worktreeRoot: string, hook
 const hookScript = `
 const { readFileSync } = require('node:fs');
 const { request } = require('node:http');
-const [, , port, token] = process.argv;
 const deny = ${JSON.stringify(deny)};
 const fail = () => process.stdout.write(JSON.stringify(deny));
 try {
@@ -89,6 +90,11 @@ try {
   fail();
 }
 `;
+
+export function runHookClient(port: string, token: string) {
+  // Execute the same bundled hook body used by the Node-based runner.
+  new Function('require', 'port', 'token', hookScript)(createRequire(import.meta.url), port, token);
+}
 
 const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
@@ -152,11 +158,16 @@ export async function startHookGate(worktreeRoot: string, hooks: RuntimeHooks, c
     directory = await mkdtemp(join(tmpdir(), 'pingcrew-hook-'));
     const scriptPath = join(directory, 'pre-tool-use.cjs');
     const settingsPath = join(directory, 'settings.json');
-    await writeFile(scriptPath, hookScript, { mode: 0o600 });
+    if (!standalone) {
+      await writeFile(scriptPath, 'const [, , port, token] = process.argv;\n' + hookScript, { mode: 0o600 });
+    }
+    const command = standalone
+      ? [process.execPath, '--claude-hook-port', String(address.port), '--claude-hook-token', token]
+      : [process.execPath, scriptPath, String(address.port), token];
     await writeFile(settingsPath, JSON.stringify({
       hooks: { PreToolUse: [{ hooks: [{
         type: 'command',
-        command: [process.execPath, scriptPath, String(address.port), token].map(shellQuote).join(' '),
+        command: command.map(shellQuote).join(' '),
         timeout: hookTimeoutSeconds,
       }] }] },
     }), { mode: 0o600 });

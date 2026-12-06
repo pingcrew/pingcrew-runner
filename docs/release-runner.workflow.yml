@@ -1,0 +1,101 @@
+# Copy to .github/workflows/release.yml in pingcrew/pingcrew-runner.
+name: Release PingCrew Runner
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish (for example v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: pingcrew-runner-win-x64.exe
+            target: bun-windows-x64-baseline
+          - os: windows-11-arm
+            asset: pingcrew-runner-win-arm64.exe
+            target: bun-windows-arm64
+          - os: macos-latest
+            asset: pingcrew-runner-darwin-arm64
+            target: bun-darwin-arm64
+          - os: macos-15-intel
+            asset: pingcrew-runner-darwin-x64
+            target: bun-darwin-x64
+          - os: ubuntu-latest
+            asset: pingcrew-runner-linux-x64
+            target: bun-linux-x64-baseline
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.10'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build --workspace @pingcrew/runner
+      - name: Compile standalone runner
+        run: bun build apps/runner/src/cli.ts --compile --target=${{ matrix.target }} --define PINGCREW_STANDALONE=true --outfile release/${{ matrix.asset }}
+      - name: Smoke test executable
+        shell: pwsh
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          $binary = Join-Path (Resolve-Path release).Path $env:ASSET
+          $version = & $binary --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'pingcrew-runner 0.1.0') {
+            throw "Unexpected version output: $version"
+          }
+          $help = & $binary --help
+          if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch '^Usage: pingcrew-runner') {
+            throw "Unexpected help output: $help"
+          }
+      - name: Parse installer with Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $installer = (Resolve-Path apps/web/public/install.ps1).Path
+          [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: release/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/pingcrew-runner-* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release/pingcrew-runner-* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
