@@ -1,0 +1,21 @@
+{
+  "name": "@pingcrew/runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "pingcrew-runner": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node ./dist/cli.js"
+  },
+  "dependencies": {
+    "@pingcrew/core": "*",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.14"
+  }
+}
